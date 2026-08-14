@@ -253,7 +253,16 @@ await ok("HTTP error surfaces the API message -> VISION_PROVIDER_ERROR", async (
 
 const genDir = await mkdtemp(join(tmpdir(), "dsh-vision-gen-"));
 const genExec = {
-	agent: { session: { header: { cwd: genDir, provider: "deepseek", model: "deepseek-chat" }, id: "session-1" } },
+	agent: {
+		session: {
+			id: "session-1",
+			header: { cwd: genDir },
+			// the live fold over request/header events — where provider/model live
+			requestHeader() {
+				return { config: { provider: "deepseek", model: "deepseek-chat" }, system: "", tools: [] };
+			}
+		}
+	},
 	signal: new AbortController().signal
 };
 
