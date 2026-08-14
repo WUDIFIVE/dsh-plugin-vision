@@ -7,6 +7,9 @@
  *   node test/smoke.mjs
  */
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const plugin = await import("../lib/index.js");
 
@@ -83,9 +86,10 @@ const config = {
 	timeoutMs: 30000
 };
 plugin.apply(ctx, config);
-await ok("apply registers exactly one tool named image_analyze", () => {
-	assert.equal(ctx.__tools.length, 1);
+await ok("apply registers image_analyze and image_generate", () => {
+	assert.equal(ctx.__tools.length, 2);
 	assert.equal(ctx.__tools[0].name, "image_analyze");
+	assert.equal(ctx.__tools[1].name, "image_generate");
 });
 const tool = ctx.__tools[0];
 
@@ -242,6 +246,81 @@ await ok("HTTP error surfaces the API message -> VISION_PROVIDER_ERROR", async (
 	);
 	globalThis.fetch = previous;
 });
+
+// ── image_generate ──────────────────────────────────────────────────────────
+
+const genDir = await mkdtemp(join(tmpdir(), "dsh-vision-gen-"));
+const genExec = {
+	agent: { session: { header: { cwd: genDir } } },
+	signal: new AbortController().signal
+};
+
+let genRequest = null;
+globalThis.fetch = async (url, init) => {
+	genRequest = { url, init };
+	return {
+		ok: true,
+		status: 200,
+		async json() {
+			return { data: [{ b64_json: PNG_1PX.toString("base64") }] };
+		}
+	};
+};
+const genCtx = mockCtx({ fs: fsMock });
+plugin.apply(genCtx, config);
+const genTool = genCtx.__tools.find((t) => t.name === "image_generate");
+
+const genResult = await genTool.execute({ prompt: "a red cat" }, genExec);
+await ok("image_generate saves a png into the workspace and reports its path", async () => {
+	assert.equal(genResult.mediaType, "image/png");
+	assert.equal(genResult.bytes, PNG_1PX.length);
+	assert.ok(genResult.path.startsWith(join(genDir, "generated-")), genResult.path);
+	assert.equal(genResult.path.endsWith(".png"), true);
+	const saved = await readFile(genResult.path);
+	assert.equal(saved.equals(PNG_1PX), true);
+});
+
+await ok("image_generate hits {baseUrl}/images/generations with b64_json", () => {
+	assert.equal(genRequest.url, "https://vision.example.com/v1/images/generations");
+	const body = JSON.parse(genRequest.init.body);
+	assert.equal(body.model, "gpt-image-1"); // config default
+	assert.equal(body.prompt, "a red cat");
+	assert.equal(body.n, 1);
+	assert.equal(body.size, "1024x1024");
+	assert.equal(body.response_format, "b64_json");
+});
+
+await ok("image_generate honors output_path inside the workspace", async () => {
+	const r = await genTool.execute({ prompt: "a cat", output_path: "imgs/cat.png" }, genExec);
+	assert.equal(r.path, join(genDir, "imgs", "cat.png"));
+	assert.equal((await readFile(r.path)).equals(PNG_1PX), true);
+});
+
+await ok("image_generate rejects a path outside the workspace", async () => {
+	await assert.rejects(
+		genTool.execute({ prompt: "a cat", output_path: "../../escape.png" }, genExec),
+		(error) => error.code === "VISION_GENERATE_PATH_OUTSIDE_WORKSPACE"
+	);
+});
+
+await ok("image_generate rejects an empty prompt", async () => {
+	await assert.rejects(
+		genTool.execute({ prompt: "  " }, genExec),
+		(error) => error.code === "VISION_GENERATE_INVALID_PROMPT"
+	);
+});
+
+await ok("image_generate requires a credential like image_analyze", async () => {
+	const c = mockCtx({ fs: fsMock });
+	plugin.apply(c, { ...config, apiKey: "", apiKeyEnv: "VISION_DEFINITELY_UNSET_KEY" });
+	const t = c.__tools.find((x) => x.name === "image_generate");
+	await assert.rejects(
+		t.execute({ prompt: "a cat" }, genExec),
+		(error) => error.code === "VISION_CREDENTIAL_MISSING"
+	);
+});
+
+await rm(genDir, { recursive: true, force: true });
 
 await ok("config validation rejects a bad baseUrl", () => {
 	assert.throws(() => plugin.apply(mockCtx(), { ...config, baseUrl: "not a url" }), TypeError);

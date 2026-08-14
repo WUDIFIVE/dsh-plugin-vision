@@ -2,24 +2,29 @@
 
 [**English**](README.en.md) | [中文](README.md)
 
-Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) the ability to **see images**.
+Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) the ability to **see and create images**. Two tools:
 
-A pluggable, host-plane Cordis plugin that registers one model-facing tool, `image_analyze`: it reads an image file through dsh's sandboxed `fs` service (so workspace and permission policy apply), sends it to an **OpenAI-compatible vision endpoint** (`chat/completions` with `image_url` content), and returns a text description or answer. The endpoint, model, and credential are all configuration — official OpenAI, relay/proxy services, or self-hosted OpenAI-compatible gateways all work.
+- **`image_analyze`**: reads an image file through dsh's sandboxed `fs` service (workspace and permission policy apply), sends it to an **OpenAI-compatible vision endpoint** (`chat/completions` with `image_url` content), and returns a text description or answer.
+- **`image_generate`**: sends a text prompt to an **OpenAI-compatible image endpoint** (`images/generations`), saves the generated image into the workspace, and returns the file path.
 
-> **Why this plugin exists:** dsh's built-in DeepSeek adapter rejects image content (`UNSUPPORTED_CONTENT`). This plugin delegates "image → text" to a vision-capable model, so your main agent model does not need vision support at all.
+The endpoint, models, and credential are all configuration — official OpenAI, relay/proxy services, or self-hosted OpenAI-compatible gateways all work.
+
+> **Why this plugin exists:** dsh's built-in DeepSeek adapter rejects image content (`UNSUPPORTED_CONTENT`). This plugin delegates "image → text" and "text → image" to dedicated models, so your main agent model needs no image support at all.
 
 ## Features
 
 - Pluggable like every dsh plugin: appears in the Settings → Plugins → Plugin list, config changes hot-reload
-- Reads images through the sandboxed filesystem — workspace and permission policy apply
-- OpenAI-compatible: configure `baseUrl`, `model`, and API key freely
-- Supports png / jpeg / gif / webp, with configurable size limits and timeouts
+- `image_analyze` reads through the sandboxed filesystem — workspace and permission policy apply
+- OpenAI-compatible: configure `baseUrl`, models, and API key freely
+- `image_analyze` supports png / jpeg / gif / webp, with configurable size limits and timeouts
+- `image_generate` saves into the workspace (default `generated-<timestamp>.png`, or a path you choose) and refuses writes outside the workspace root
 
 ## Requirements
 
 - A running [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web profile (install Node.js first, then `npx -y @deepseek-ai/dsh web`)
-- A **vision-capable chat model** behind an OpenAI-compatible API — e.g. `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`
-- ⚠️ Image-**generation** models (like `gpt-image-1` / "ChatGPT Image") **cannot read images** — they only draw them. If your "ChatGPT Image 2" is a generation model, recognition will not work; you need a vision chat model, or a relay that exposes one as an image-input chat model
+- Recognition: a **vision-capable chat model** behind an OpenAI-compatible API — e.g. `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`
+- Generation: an **image-generation model** — e.g. `gpt-image-1`, `gpt-image-2`, `dall-e-3`
+- ⚠️ Generation models **cannot read images**, and vision chat models usually cannot generate them — configure `model` and `generateModel` separately
 
 ---
 
@@ -27,20 +32,22 @@ A pluggable, host-plane Cordis plugin that registers one model-facing tool, `ima
 
 **Copy the whole block below to your agent** (the one you are chatting with right now) — it will do the installation for you:
 
-> Please install the dsh-plugin-vision vision plugin for me:
+> Please install the dsh-plugin-vision image plugin for me:
 >
 > 1. Run `git clone https://github.com/WUDIFIVE/dsh-plugin-vision.git` (clone into a temp directory)
 > 2. Copy the whole `dsh-plugin-vision` folder into `~/.dsh/profiles/web/dsh-plugin-vision` (if the target exists, remove the old copy first)
-> 3. Append the following to `~/.dsh/profiles/web/cordis.patch.yml`:
+> 3. Append the following to `~/.dsh/profiles/web/cordis.patch.yml` (**put the key in `apiKey`, not `apiKeyEnv`**):
 >
 >    ```yaml
 >    - insert:
 >        - id: vision
 >          name: './dsh-plugin-vision/lib/index.js'
 >          config:
->            apiKeyEnv: OPENAI_API_KEY
+>            apiKey: sk-your-key
 >            baseUrl: https://api.openai.com/v1
 >            model: gpt-4o
+>            generateModel: gpt-image-2
+>            imageSize: 1024x1024
 >            detail: auto
 >            timeoutMs: 120000
 >            maxImageBytes: 15728640
@@ -77,14 +84,19 @@ dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision
 
 **2. Add the entry to your profile patch** — append to `~/.dsh/profiles/web/cordis.patch.yml`:
 
+> ⚠️ **Common mistake (many people get this wrong): `apiKey` holds the key itself; `apiKeyEnv` holds an environment-variable NAME** (e.g. `OPENAI_API_KEY`). Use one of the two: either hard-code the key in `apiKey: sk-xxx`, or leave `apiKey` empty and put the key into the environment / the credential store (web Models page). **Do not put the key string into `apiKeyEnv`** — the plugin will treat it as an environment-variable name, fail to find it, and report `VISION_CREDENTIAL_MISSING`.
+
 ```yaml
 - insert:
     - id: vision
       name: dsh-plugin-vision
       config:
-        apiKeyEnv: OPENAI_API_KEY
+        apiKey: sk-your-key        # ← the key goes here (or leave empty and use env/credentials)
+        # apiKeyEnv: OPENAI_API_KEY   # ← this is an env-var NAME, not the key! pick one
         baseUrl: https://api.openai.com/v1
-        model: gpt-4o
+        model: gpt-4o              # recognition model (vision chat model)
+        generateModel: gpt-image-2 # generation model (text-to-image model)
+        imageSize: 1024x1024       # default generation size
         detail: auto
         timeoutMs: 120000
         maxImageBytes: 15728640
@@ -109,6 +121,7 @@ dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision
 
 # 2. append the entry above to:
 #    $HOME\.dsh\profiles\web\cordis.patch.yml
+#    (put the key in apiKey, not apiKeyEnv)
 
 # 3. restart
 dsh web
@@ -132,21 +145,25 @@ Then use `name: './dsh-plugin-vision/lib/index.js'` in the patch entry above ins
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `apiKey` | `""` | Literal API key. When empty, the credential store / environment is consulted. |
-| `apiKeyEnv` | `OPENAI_API_KEY` | Environment-variable or credential-store name holding the key. |
-| `baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible API base URL (`/chat/completions` is appended). |
-| `model` | `gpt-4o` | Vision-capable chat model id. |
-| `detail` | `auto` | `auto` \| `low` \| `high` — image sampling detail hint. |
-| `timeoutMs` | `120000` | Hard cap for one tool call, including the model round trip. |
-| `maxImageBytes` | `15728640` (15 MiB) | Maximum accepted image size. |
-| `maxTokens` | `1024` | `max_tokens` sent to the vision model. |
-| `defaultPrompt` | `Describe this image in detail...` | Prompt used when no `question` is given. |
+| `apiKey` | `""` | **The key itself.** Leave empty to use the credential store / environment instead. |
+| `apiKeyEnv` | `OPENAI_API_KEY` | **An environment-variable NAME** (not the key!). The plugin looks up the value under this name. |
+| `baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible API base URL (`/chat/completions` and `/images/generations` are appended). |
+| `model` | `gpt-4o` | **Recognition** model id (vision chat model). |
+| `generateModel` | `gpt-image-1` | **Generation** model id (text-to-image model). |
+| `imageSize` | `1024x1024` | Default generation size (e.g. `1024x1024`, `1536x1024`, `1024x1536`). |
+| `detail` | `auto` | Recognition `auto` \| `low` \| `high` — image sampling detail hint. |
+| `timeoutMs` | `120000` | Hard cap for one tool call, including upload/generation. |
+| `maxImageBytes` | `15728640` (15 MiB) | Maximum accepted image size for recognition. |
+| `maxTokens` | `1024` | `max_tokens` for recognition answers. |
+| `defaultPrompt` | `Describe this image in detail...` | Recognition prompt used when no `question` is given. |
 
 API key resolution order: `apiKey` config → credential service (what the web Models page writes) → `apiKeyEnv` environment variable.
 
 ## Usage
 
-The agent automatically calls `image_analyze` when it needs to understand an image. Tool arguments:
+### Recognition (`image_analyze`)
+
+The agent automatically calls it when it needs to understand an image. Tool arguments:
 
 - `path` (required): image file path — absolute, or relative to the workspace root. Supported formats: png, jpeg, gif, webp.
 - `question` (optional): a specific question about the image; when omitted, the image is described in detail.
@@ -161,15 +178,29 @@ Example prompts for your agent:
 
 Note: images uploaded directly in chat are not visible to the tool (and dsh's DeepSeek adapter rejects image uploads anyway). Save the image to disk first, then pass its path.
 
+### Generation (`image_generate`)
+
+The agent automatically calls it when you ask for an image. Tool arguments:
+
+- `prompt` (required): a detailed text description of the image.
+- `output_path` (optional): where to save the image (relative to the workspace; must stay inside the workspace). Defaults to `generated-<timestamp>.png`.
+- `size` (optional): output size for this call, overriding the configured `imageSize`.
+
+Example prompt for your agent:
+
+> Generate an image: a yellow cartoon cat wearing a pink tie, standing in a sunny office, save it to `docs/logo.png`
+
+The generated file lands in the workspace; ask the agent for the path. You can then run `image_analyze` on your own generated image — recognition and generation close the loop.
+
 ## How it works
 
 ```
-image_analyze(path, question?)
-   │
-   ├─ ctx.fs.resolve/stat/readBytes   (sandbox policy applies)
-   ├─ detect media type (png/jpeg/gif/webp magic bytes)
-   ├─ data:image/...;base64
-   └─ POST {baseUrl}/chat/completions
+image_analyze(path, question?)                     image_generate(prompt, output_path?, size?)
+   │                                                       │
+   ├─ ctx.fs.resolve/stat/readBytes                         ├─ POST {baseUrl}/images/generations
+   ├─ detect media type (png/jpeg/gif/webp magic bytes)     │    {model, prompt, n:1, size, response_format:"b64_json"}
+   ├─ data:image/...;base64                                 ├─ decode base64 → detect type → pick extension
+   └─ POST {baseUrl}/chat/completions                       └─ write into the workspace (default generated-<timestamp>.png)
         messages: [{role:user, content:[
           {type:text, text:question},
           {type:image_url, image_url:{url:dataUrl, detail}}
@@ -186,20 +217,28 @@ npm install        # installs the @deepseek-ai/* dependencies for local testing
 node test/smoke.mjs
 ```
 
-The smoke test runs 13 checks — module shape, tool registration, request body (base64 data URL, model, question), credential resolution order, and error paths — with a stubbed `fetch`, so no real API key is needed.
+The smoke test runs 19 checks — module shape, both tool registrations, recognition request body (base64 data URL, model, question), generation request body and file write, out-of-workspace path rejection, credential resolution order, and error paths — with a stubbed `fetch`, so no real API key is needed.
 
 ## Troubleshooting
 
 | Error code | Meaning |
 | --- | --- |
 | `VISION_FS_UNAVAILABLE` | The deployment has no `fs` service. |
-| `VISION_IMAGE_NOT_FOUND` | File does not exist or is not a regular file. |
-| `VISION_IMAGE_TOO_LARGE` | Exceeds `maxImageBytes`; resize or crop first. |
-| `VISION_UNSUPPORTED_IMAGE` | Not a png/jpeg/gif/webp file. |
-| `VISION_CREDENTIAL_MISSING` | No API key found for `apiKeyEnv`. |
-| `VISION_PROVIDER_ERROR` | Endpoint error — includes the upstream message (bad key, unknown model, etc.). |
-| `VISION_EMPTY_RESULT` | The model returned no usable content. |
+| `VISION_IMAGE_NOT_FOUND` | Recognition: file does not exist or is not a regular file. |
+| `VISION_IMAGE_TOO_LARGE` | Recognition: exceeds `maxImageBytes`; resize or crop first. |
+| `VISION_UNSUPPORTED_IMAGE` | Recognition: not a png/jpeg/gif/webp file. |
+| `VISION_CREDENTIAL_MISSING` | No API key found — most common cause: the key was put into `apiKeyEnv` instead of `apiKey`. |
+| `VISION_PROVIDER_ERROR` | Endpoint error — includes the upstream message (bad key, unknown model, model not supported on this interface, etc.). |
+| `VISION_EMPTY_RESULT` | Recognition: the model returned no usable content. |
+| `VISION_GENERATE_INVALID_PROMPT` | Generation: prompt is empty. |
+| `VISION_GENERATE_EMPTY_RESULT` | Generation: the endpoint returned no valid image. |
+| `VISION_GENERATE_PATH_OUTSIDE_WORKSPACE` | Generation: save path escapes the workspace root — write refused. |
 | `VISION_ABORTED` | The tool call was cancelled. |
+
+Common symptoms and fixes:
+
+- **"The interface does not currently support this model" / model not found**: wrong model id, or the model does not support the endpoint you are using (e.g. a text-to-image model like `gpt-image-2` placed in the recognition `model`). Recognition needs a vision chat model (e.g. `gpt-4o`); generation needs a text-to-image model (e.g. `gpt-image-2`). Don't mix the two fields.
+- **`VISION_CREDENTIAL_MISSING` with an `sk-...` value in the message**: the key was written into `apiKeyEnv` — move it to `apiKey` (see the warning above).
 
 ## License
 

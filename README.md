@@ -1,25 +1,30 @@
-# dsh-plugin-vision（dsh 识图插件）
+# dsh-plugin-vision（dsh 识图 + 生图插件）
 
 [English](README.en.md) | **中文**
 
-让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）拥有**识图能力**的可插拔插件。
+让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）拥有**识图**和**生图**能力的可插拔插件，两个工具：
 
-插件注册一个模型工具 `image_analyze`：通过 dsh 的沙箱 `fs` 服务读取图片文件（遵循工作区与权限策略），发送到 **OpenAI 兼容的视觉接口**（`chat/completions` + `image_url` 内容块），返回文字描述或回答。接口地址、模型、密钥全部可配置——官方 OpenAI、各类中转/代理、自建 OpenAI 兼容网关都可以用。
+- **`image_analyze`（识图）**：通过 dsh 的沙箱 `fs` 服务读取图片文件（遵循工作区与权限策略），发送到 **OpenAI 兼容的视觉接口**（`chat/completions` + `image_url` 内容块），返回文字描述或回答
+- **`image_generate`（生图）**：把文字提示发送到 **OpenAI 兼容的生图接口**（`images/generations`），把生成的图片保存到工作区并返回文件路径
 
-> **为什么需要这个插件**：dsh 自带的 DeepSeek 适配器不支持图片内容（会报 `UNSUPPORTED_CONTENT`）。本插件把「图片 → 文字」交给一个视觉模型完成，所以你的主 agent 模型完全不需要支持识图。
+接口地址、模型、密钥全部可配置——官方 OpenAI、各类中转/代理、自建 OpenAI 兼容网关都可以用。
+
+> **为什么需要这个插件**：dsh 自带的 DeepSeek 适配器不支持图片内容（识图会报 `UNSUPPORTED_CONTENT`）。本插件把「图片 → 文字」和「文字 → 图片」交给专门的模型完成，所以你的主 agent 模型完全不需要支持图片。
 
 ## 特性
 
 - 完全可插拔：出现在「设置 → 插件 → 插件列表」里，配置修改可热更新
-- 通过沙箱文件系统读图，工作区与权限策略照常生效
+- 识图通过沙箱文件系统读图，工作区与权限策略照常生效
 - OpenAI 兼容：`baseUrl`、`model`、密钥随意配置
-- 支持 png / jpeg / gif / webp，带大小上限和超时保护
+- 识图支持 png / jpeg / gif / webp，带大小上限和超时保护
+- 生图自动保存到工作区（默认 `generated-<时间戳>.png`，可指定路径），只允许写入工作区内
 
 ## 环境要求
 
 - 已安装并运行 DeepSeek Harness Web 版（先装 Node.js，然后 `npx -y @deepseek-ai/dsh web`）
-- 一个 **OpenAI 兼容接口背后的视觉对话模型**，例如 `gpt-4o`、`gpt-4o-mini`、`gpt-4.1`
-- ⚠️ **文生图模型不能识图**（如 `gpt-image-1` / "ChatGPT Image" 系列只会画图、不会读图）。如果你的 "ChatGPT Image 2" 是生成模型，识图不会工作——需要一个能接受图片输入的对话模型，或确认你的中转把它以可读图 chat 模型的方式暴露
+- 识图需要一个 **OpenAI 兼容接口背后的视觉对话模型**，例如 `gpt-4o`、`gpt-4o-mini`、`gpt-4.1`
+- 生图需要一个 **OpenAI 兼容的生图模型**，例如 `gpt-image-1`、`gpt-image-2`、`dall-e-3`
+- ⚠️ **文生图模型不能识图、视觉模型通常也不能生图**——两类模型各司其职，分别配 `model` 和 `generateModel`
 
 ---
 
@@ -27,20 +32,22 @@
 
 **直接把下面整段话复制给你的 agent**（就是你现在正在聊天的这个），它会自己完成安装：
 
-> 请帮我安装 dsh-plugin-vision 识图插件：
+> 请帮我安装 dsh-plugin-vision 识图/生图插件：
 >
 > 1. 执行 `git clone https://github.com/WUDIFIVE/dsh-plugin-vision.git`（克隆到临时目录）
 > 2. 把克隆下来的 `dsh-plugin-vision` 文件夹整个复制到 `~/.dsh/profiles/web/dsh-plugin-vision`（如果目标已存在，先删除旧的再复制）
-> 3. 在 `~/.dsh/profiles/web/cordis.patch.yml` 末尾追加以下内容：
+> 3. 在 `~/.dsh/profiles/web/cordis.patch.yml` 末尾追加以下内容（**密钥填在 `apiKey` 字段，不要填进 `apiKeyEnv`**）：
 >
 >    ```yaml
 >    - insert:
 >        - id: vision
 >          name: './dsh-plugin-vision/lib/index.js'
 >          config:
->            apiKeyEnv: OPENAI_API_KEY
+>            apiKey: sk-你的密钥
 >            baseUrl: https://api.openai.com/v1
 >            model: gpt-4o
+>            generateModel: gpt-image-2
+>            imageSize: 1024x1024
 >            detail: auto
 >            timeoutMs: 120000
 >            maxImageBytes: 15728640
@@ -77,14 +84,19 @@ dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision
 
 **2. 在 profile 补丁里加条目** —— 追加到 `~/.dsh/profiles/web/cordis.patch.yml`：
 
+> ⚠️ **常见错误（很多人在这里写错过）：`apiKey` 填密钥本身；`apiKeyEnv` 填「环境变量名」**（比如 `OPENAI_API_KEY`）。两者二选一即可：要么 `apiKey: sk-xxx` 直接写死密钥，要么不写 `apiKey`、把密钥放进环境变量或 Web「设置 → 模型」页的凭据里。**不要把密钥字符串填进 `apiKeyEnv`**——插件会把 `apiKeyEnv` 的值当成一个环境变量的名字去查找，然后报 `VISION_CREDENTIAL_MISSING`。
+
 ```yaml
 - insert:
     - id: vision
       name: dsh-plugin-vision
       config:
-        apiKeyEnv: OPENAI_API_KEY
+        apiKey: sk-你的密钥        # ← 密钥写这里（或留空，改用环境变量/凭据）
+        # apiKeyEnv: OPENAI_API_KEY   # ← 这是「环境变量名」，不是密钥！二选一
         baseUrl: https://api.openai.com/v1
-        model: gpt-4o
+        model: gpt-4o              # 识图模型（视觉对话模型）
+        generateModel: gpt-image-2 # 生图模型（文生图模型）
+        imageSize: 1024x1024       # 生图默认尺寸
         detail: auto
         timeoutMs: 120000
         maxImageBytes: 15728640
@@ -109,6 +121,7 @@ dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision
 
 # 2. 把上面的条目追加到：
 #    $HOME\.dsh\profiles\web\cordis.patch.yml
+#    （密钥同样填 apiKey，别填进 apiKeyEnv）
 
 # 3. 重启
 dsh web
@@ -132,21 +145,25 @@ Copy-Item dsh-plugin-vision -Recurse $HOME\.dsh\profiles\web\dsh-plugin-vision
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `apiKey` | `""` | 字面量密钥；留空则走凭据/环境变量 |
-| `apiKeyEnv` | `OPENAI_API_KEY` | 环境变量名或凭据名 |
-| `baseUrl` | `https://api.openai.com/v1` | OpenAI 兼容 API 根地址（自动拼接 `/chat/completions`） |
-| `model` | `gpt-4o` | 视觉对话模型 id |
-| `detail` | `auto` | `auto` / `low` / `high`，图片采样精细度 |
-| `timeoutMs` | `120000` | 单次调用超时（含图片上传） |
-| `maxImageBytes` | `15728640` (15 MiB) | 图片大小上限 |
-| `maxTokens` | `1024` | 返回文字上限 |
-| `defaultPrompt` | `Describe this image in detail...` | 未给问题时使用的提示词 |
+| `apiKey` | `""` | **密钥本身**。留空则走凭据/环境变量（二选一，见上方警示） |
+| `apiKeyEnv` | `OPENAI_API_KEY` | **环境变量名**（不是密钥！），插件会去查这个名字对应的值 |
+| `baseUrl` | `https://api.openai.com/v1` | OpenAI 兼容 API 根地址（自动拼接 `/chat/completions`、`/images/generations`） |
+| `model` | `gpt-4o` | **识图**模型 id（视觉对话模型） |
+| `generateModel` | `gpt-image-1` | **生图**模型 id（文生图模型） |
+| `imageSize` | `1024x1024` | 生图默认尺寸（如 `1024x1024`、`1536x1024`、`1024x1536`） |
+| `detail` | `auto` | 识图 `auto` / `low` / `high`，图片采样精细度 |
+| `timeoutMs` | `120000` | 单次调用超时（含图片上传/生成） |
+| `maxImageBytes` | `15728640` (15 MiB) | 识图图片大小上限 |
+| `maxTokens` | `1024` | 识图返回文字上限 |
+| `defaultPrompt` | `Describe this image in detail...` | 识图未给问题时使用的提示词 |
 
 密钥解析优先级：配置 `apiKey` → 凭据服务（Web「设置 → 模型」页写入的）→ 环境变量 `apiKeyEnv`。
 
 ## 使用方法
 
-agent 需要识图时会自动调用 `image_analyze`，参数：
+### 识图（`image_analyze`）
+
+agent 需要识图时会自动调用，参数：
 
 - `path`（必填）：图片路径——绝对路径，或相对工作区根目录；支持 png / jpeg / gif / webp
 - `question`（可选）：针对图片的具体问题；省略时默认详细描述图片
@@ -161,15 +178,29 @@ agent 需要识图时会自动调用 `image_analyze`，参数：
 
 注意：聊天里直接上传的图片对工具不可见（dsh 的 DeepSeek 适配器本身也拒绝图片上传）。先把图片存到磁盘，再给它路径。
 
+### 生图（`image_generate`）
+
+agent 需要生图时会自动调用，参数：
+
+- `prompt`（必填）：详细的图片描述
+- `output_path`（可选）：保存路径（相对工作区，必须在工作区内）；默认 `generated-<时间戳>.png`
+- `size`（可选）：本次生成尺寸，覆盖配置的 `imageSize`
+
+示例对话：
+
+> 帮我生成一张图：一只戴粉色领带的黄色卡通猫，站在阳光明媚的办公室里，用 `output_path: docs/logo.png` 保存
+
+生成结果会保存到工作区，agent 会告诉你文件路径，之后随时可以再用 `image_analyze` 分析自己刚生成的图（识图生图闭环）。
+
 ## 工作原理
 
 ```
-image_analyze(path, question?)
-   │
-   ├─ ctx.fs.resolve/stat/readBytes   （沙箱策略生效）
-   ├─ 识别图片类型（png/jpeg/gif/webp 魔数）
-   ├─ data:image/...;base64
-   └─ POST {baseUrl}/chat/completions
+image_analyze(path, question?)                     image_generate(prompt, output_path?, size?)
+   │                                                       │
+   ├─ ctx.fs.resolve/stat/readBytes                         ├─ POST {baseUrl}/images/generations
+   ├─ 识别图片类型（png/jpeg/gif/webp 魔数）                     │    {model, prompt, n:1, size, response_format:"b64_json"}
+   ├─ data:image/...;base64                                  ├─ 解码 base64 → 识别类型 → 确定扩展名
+   └─ POST {baseUrl}/chat/completions                        └─ 写入工作区（默认 generated-<时间戳>.png）
         messages: [{role:user, content:[
           {type:text, text:question},
           {type:image_url, image_url:{url:dataUrl, detail}}
@@ -186,20 +217,28 @@ npm install        # 安装本地测试用的 @deepseek-ai/* 依赖
 node test/smoke.mjs
 ```
 
-冒烟测试共 13 项：模块导出、工具注册、请求体（base64 data URL、模型、问题）、密钥解析顺序、各类错误路径。`fetch` 已 mock，不需要真实密钥。
+冒烟测试共 19 项：模块导出、两个工具注册、识图请求体（base64 data URL、模型、问题）、生图请求体与落盘、路径越界拦截、密钥解析顺序、各类错误路径。`fetch` 已 mock，不需要真实密钥。
 
 ## 故障排查
 
 | 错误码 | 含义 |
 | --- | --- |
 | `VISION_FS_UNAVAILABLE` | 部署中没有 fs 服务 |
-| `VISION_IMAGE_NOT_FOUND` | 文件不存在或不是普通文件 |
-| `VISION_IMAGE_TOO_LARGE` | 超过 `maxImageBytes`，请先压缩/裁剪 |
-| `VISION_UNSUPPORTED_IMAGE` | 不是 png/jpeg/gif/webp |
-| `VISION_CREDENTIAL_MISSING` | `apiKeyEnv` 对应的密钥未配置 |
-| `VISION_PROVIDER_ERROR` | 接口错误——包含上游返回的原始信息（密钥错、模型不存在等） |
-| `VISION_EMPTY_RESULT` | 模型返回了空内容 |
+| `VISION_IMAGE_NOT_FOUND` | 识图：文件不存在或不是普通文件 |
+| `VISION_IMAGE_TOO_LARGE` | 识图：超过 `maxImageBytes`，请先压缩/裁剪 |
+| `VISION_UNSUPPORTED_IMAGE` | 识图：不是 png/jpeg/gif/webp |
+| `VISION_CREDENTIAL_MISSING` | `apiKey`/`apiKeyEnv` 对应的密钥未配置——最常见原因：把密钥填进了 `apiKeyEnv` |
+| `VISION_PROVIDER_ERROR` | 接口错误——包含上游返回的原始信息（密钥错、模型不存在、模型不支持该接口等） |
+| `VISION_EMPTY_RESULT` | 识图：模型返回了空内容 |
+| `VISION_GENERATE_INVALID_PROMPT` | 生图：提示词为空 |
+| `VISION_GENERATE_EMPTY_RESULT` | 生图：接口没返回有效图片 |
+| `VISION_GENERATE_PATH_OUTSIDE_WORKSPACE` | 生图：保存路径超出工作区，已拒绝写入 |
 | `VISION_ABORTED` | 工具调用被取消 |
+
+常见现象与对策：
+
+- **报 `该接口暂不支持该模型调用` / 模型不存在**：模型 id 写错了，或该模型不支持你正在用的接口（例如把文生图模型 `gpt-image-2` 填进了识图的 `model`）。识图用视觉对话模型（如 `gpt-4o`），生图用文生图模型（如 `gpt-image-2`），两个字段别混
+- **报 `VISION_CREDENTIAL_MISSING` 且提示里出现 `sk-...` 字样**：你把密钥填进 `apiKeyEnv` 了，改到 `apiKey`（见上方警示）
 
 ## License
 

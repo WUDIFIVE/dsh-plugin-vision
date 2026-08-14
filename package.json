@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-vision",
-  "version": "0.1.0",
-  "description": "DSH vision plugin: an image_analyze tool that reads an image file and answers questions about it through an OpenAI-compatible vision endpoint (chat completions with image_url content).",
+  "version": "0.2.0",
+  "description": "DSH vision plugin: image_analyze reads an image file and answers questions through an OpenAI-compatible vision endpoint; image_generate creates images with an OpenAI-compatible images/generations endpoint and saves them into the workspace.",
   "type": "module",
   "main": "lib/index.js",
   "files": [
