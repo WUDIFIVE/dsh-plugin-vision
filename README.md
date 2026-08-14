@@ -1,38 +1,81 @@
-# dsh-plugin-vision
+# dsh-plugin-vision（dsh 识图插件）
 
-Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) the ability to **see images**.
+[English](README.en.md) | **中文**
 
-A pluggable, host-plane Cordis plugin that registers one model-facing tool, `image_analyze`: it reads an image file through dsh's sandboxed `fs` service (so workspace and permission policy apply), sends it to an **OpenAI-compatible vision endpoint** (`chat/completions` with `image_url` content), and returns a text description or answer. The endpoint, model, and credential are all configuration — official OpenAI, relay/proxy services, or self-hosted OpenAI-compatible gateways all work.
+让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）拥有**识图能力**的可插拔插件。
 
-> **Why this plugin exists:** dsh's built-in DeepSeek adapter rejects image content (`UNSUPPORTED_CONTENT`). This plugin delegates "image → text" to a vision-capable model, so your main agent model does not need vision support at all.
+插件注册一个模型工具 `image_analyze`：通过 dsh 的沙箱 `fs` 服务读取图片文件（遵循工作区与权限策略），发送到 **OpenAI 兼容的视觉接口**（`chat/completions` + `image_url` 内容块），返回文字描述或回答。接口地址、模型、密钥全部可配置——官方 OpenAI、各类中转/代理、自建 OpenAI 兼容网关都可以用。
 
-## Features
+> **为什么需要这个插件**：dsh 自带的 DeepSeek 适配器不支持图片内容（会报 `UNSUPPORTED_CONTENT`）。本插件把「图片 → 文字」交给一个视觉模型完成，所以你的主 agent 模型完全不需要支持识图。
 
-- Pluggable like every dsh plugin: appears in the Settings → Plugins → Plugin list, hot-reloads config changes
-- Reads images through the sandboxed filesystem — workspace and permission policy apply
-- OpenAI-compatible: configure `baseUrl`, `model`, and API key freely
-- Supports png / jpeg / gif / webp, with configurable size limits and timeouts
+## 特性
 
-## Requirements
+- 完全可插拔：出现在「设置 → 插件 → 插件列表」里，配置修改可热更新
+- 通过沙箱文件系统读图，工作区与权限策略照常生效
+- OpenAI 兼容：`baseUrl`、`model`、密钥随意配置
+- 支持 png / jpeg / gif / webp，带大小上限和超时保护
 
-- A running [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web profile (install Node.js first, then `npx -y @deepseek-ai/dsh web`)
-- A **vision-capable chat model** behind an OpenAI-compatible API — e.g. `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`
-- ⚠️ Image-**generation** models (like `gpt-image-1` / "ChatGPT Image") **cannot read images** — they only draw them. If your "ChatGPT Image 2" is a generation model, recognition will not work; you need a vision chat model, or a relay that exposes one as an image-input chat model
-- `pnpm` for the recommended install path (enable it with `corepack enable`, or `npm install -g pnpm`)
+## 环境要求
 
-## Installation
+- 已安装并运行 DeepSeek Harness Web 版（先装 Node.js，然后 `npx -y @deepseek-ai/dsh web`）
+- 一个 **OpenAI 兼容接口背后的视觉对话模型**，例如 `gpt-4o`、`gpt-4o-mini`、`gpt-4.1`
+- ⚠️ **文生图模型不能识图**（如 `gpt-image-1` / "ChatGPT Image" 系列只会画图、不会读图）。如果你的 "ChatGPT Image 2" 是生成模型，识图不会工作——需要一个能接受图片输入的对话模型，或确认你的中转把它以可读图 chat 模型的方式暴露
+
+---
+
+## 🚀 不想自己动手？让 dsh 的 agent 帮你装（推荐）
+
+**直接把下面整段话复制给你的 agent**（就是你现在正在聊天的这个），它会自己完成安装：
+
+> 请帮我安装 dsh-plugin-vision 识图插件：
+>
+> 1. 执行 `git clone https://github.com/WUDIFIVE/dsh-plugin-vision.git`（克隆到临时目录）
+> 2. 把克隆下来的 `dsh-plugin-vision` 文件夹整个复制到 `~/.dsh/profiles/web/dsh-plugin-vision`（如果目标已存在，先删除旧的再复制）
+> 3. 在 `~/.dsh/profiles/web/cordis.patch.yml` 末尾追加以下内容：
+>
+>    ```yaml
+>    - insert:
+>        - id: vision
+>          name: './dsh-plugin-vision/lib/index.js'
+>          config:
+>            apiKeyEnv: OPENAI_API_KEY
+>            baseUrl: https://api.openai.com/v1
+>            model: gpt-4o
+>            detail: auto
+>            timeoutMs: 120000
+>            maxImageBytes: 15728640
+>            maxTokens: 1024
+>    ```
+>
+> 4. 检查「设置 → 插件 → 插件列表」里出现 `vision` 且状态为启用
+> 5. 如果写入 `~/.dsh` 需要权限批准，提示我点允许即可
+
+> 💡 提示：如果 agent 提示需要权限，点「允许」即可；配置改完通常会自动热更新，如果没生效就重启 `dsh web`。
+
+**或者**，如果你的电脑已经配好 pnpm，可以直接给 agent 这一条命令：
+
+```
+dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision
+```
+
+装完后让 agent 在 `~/.dsh/profiles/web/cordis.patch.yml` 追加 `name: dsh-plugin-vision`（短名）的条目（见下文「正式安装」）。
+
+---
+
+## 安装（手动）
 
 ### macOS / Linux
 
-**1. Install the plugin package into the profile:**
+**1. 把插件装进 profile（正式方式，需要 pnpm）：**
 
 ```bash
 dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision
 ```
 
-> Alternatively, once published to npm: `dsh plugin --profile web add dsh-plugin-vision`.
+> 发布到 npm 后也可用：`dsh plugin --profile web add dsh-plugin-vision`。
+> 启用 pnpm：`corepack enable`，或 `npm install -g pnpm`。
 
-**2. Add the entry to your profile patch** — append to `~/.dsh/profiles/web/cordis.patch.yml`:
+**2. 在 profile 补丁里加条目** —— 追加到 `~/.dsh/profiles/web/cordis.patch.yml`：
 
 ```yaml
 - insert:
@@ -48,32 +91,32 @@ dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision
         maxTokens: 1024
 ```
 
-**3. Restart the Web UI** (or let config hot-reload apply):
+**3. 重启 Web UI（或等配置热更新生效）：**
 
 ```bash
 dsh web
 ```
 
-Open Settings → Plugins → Plugin list: you should see `vision` as an enabled entry.
+打开「设置 → 插件 → 插件列表」，应能看到 `vision` 处于启用状态。
 
-### Windows (PowerShell)
+### Windows（PowerShell）
 
-Same three steps, with Windows paths:
+同样三步，路径换成 Windows 写法：
 
 ```powershell
-# 1. install (requires pnpm: corepack enable, or npm install -g pnpm)
+# 1. 安装（需要 pnpm：corepack enable，或 npm install -g pnpm）
 dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision
 
-# 2. append the entry above to:
+# 2. 把上面的条目追加到：
 #    $HOME\.dsh\profiles\web\cordis.patch.yml
 
-# 3. restart
+# 3. 重启
 dsh web
 ```
 
-### No-pnpm alternative (manual copy)
+### 免 pnpm 的拷贝方式（macOS / Linux / Windows 通用）
 
-If you cannot install pnpm, copy the plugin folder into the profile directory and reference it by relative path:
+没有 pnpm 时，把插件文件夹复制进 profile 目录，用相对路径引用：
 
 ```bash
 # macOS / Linux
@@ -83,48 +126,48 @@ cp -R dsh-plugin-vision ~/.dsh/profiles/web/
 Copy-Item dsh-plugin-vision -Recurse $HOME\.dsh\profiles\web\dsh-plugin-vision
 ```
 
-Then use `name: './dsh-plugin-vision/lib/index.js'` in the patch entry above instead of `dsh-plugin-vision`. The plugin's dependencies resolve from the profile's hoisted `node_modules`, so no extra install is needed.
+然后条目里的 `name` 写成 `'./dsh-plugin-vision/lib/index.js'`（相对路径，不要写短名）。插件依赖会从 profile 的 hoisted `node_modules` 向上解析，无需额外安装。
 
-## Configuration
+## 配置项
 
-| Field | Default | Description |
+| 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `apiKey` | `""` | Literal API key. When empty, the credential store / environment is consulted. |
-| `apiKeyEnv` | `OPENAI_API_KEY` | Environment-variable or credential-store name holding the key. |
-| `baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible API base URL (`/chat/completions` is appended). |
-| `model` | `gpt-4o` | Vision-capable chat model id. |
-| `detail` | `auto` | `auto` \| `low` \| `high` — image sampling detail hint. |
-| `timeoutMs` | `120000` | Hard cap for one tool call, including the model round trip. |
-| `maxImageBytes` | `15728640` (15 MiB) | Maximum accepted image size. |
-| `maxTokens` | `1024` | `max_tokens` sent to the vision model. |
-| `defaultPrompt` | `Describe this image in detail...` | Prompt used when no `question` is given. |
+| `apiKey` | `""` | 字面量密钥；留空则走凭据/环境变量 |
+| `apiKeyEnv` | `OPENAI_API_KEY` | 环境变量名或凭据名 |
+| `baseUrl` | `https://api.openai.com/v1` | OpenAI 兼容 API 根地址（自动拼接 `/chat/completions`） |
+| `model` | `gpt-4o` | 视觉对话模型 id |
+| `detail` | `auto` | `auto` / `low` / `high`，图片采样精细度 |
+| `timeoutMs` | `120000` | 单次调用超时（含图片上传） |
+| `maxImageBytes` | `15728640` (15 MiB) | 图片大小上限 |
+| `maxTokens` | `1024` | 返回文字上限 |
+| `defaultPrompt` | `Describe this image in detail...` | 未给问题时使用的提示词 |
 
-API key resolution order: `apiKey` config → credential service (what the web Models page writes) → `apiKeyEnv` environment variable.
+密钥解析优先级：配置 `apiKey` → 凭据服务（Web「设置 → 模型」页写入的）→ 环境变量 `apiKeyEnv`。
 
-## Usage
+## 使用方法
 
-The agent automatically calls `image_analyze` when it needs to understand an image. Tool arguments:
+agent 需要识图时会自动调用 `image_analyze`，参数：
 
-- `path` (required): image file path — absolute, or relative to the workspace root. Supported formats: png, jpeg, gif, webp.
-- `question` (optional): a specific question about the image; when omitted, the image is described in detail.
+- `path`（必填）：图片路径——绝对路径，或相对工作区根目录；支持 png / jpeg / gif / webp
+- `question`（可选）：针对图片的具体问题；省略时默认详细描述图片
 
-Example prompts for your agent:
+示例对话：
 
 > 看一下工作区里的 `docs/架构图.png`，用中文总结里面的模块关系
 >
-> Look at `screenshots/login-bug.png` — what error is shown, and what is the state of the form fields?
+> 看看 `screenshots/login-bug.png`，报了什么错？表单字段是什么状态？
 >
-> Read `scans/receipt.jpg` and extract the total amount and date.
+> 读取 `scans/receipt.jpg`，提取总金额和日期
 
-Note: images uploaded directly in chat are not visible to the tool (and dsh's DeepSeek adapter rejects image uploads anyway). Save the image to disk first, then pass its path.
+注意：聊天里直接上传的图片对工具不可见（dsh 的 DeepSeek 适配器本身也拒绝图片上传）。先把图片存到磁盘，再给它路径。
 
-## How it works
+## 工作原理
 
 ```
 image_analyze(path, question?)
    │
-   ├─ ctx.fs.resolve/stat/readBytes   (sandbox policy applies)
-   ├─ detect media type (png/jpeg/gif/webp magic bytes)
+   ├─ ctx.fs.resolve/stat/readBytes   （沙箱策略生效）
+   ├─ 识别图片类型（png/jpeg/gif/webp 魔数）
    ├─ data:image/...;base64
    └─ POST {baseUrl}/chat/completions
         messages: [{role:user, content:[
@@ -134,29 +177,29 @@ image_analyze(path, question?)
         → choices[0].message.content
 ```
 
-## Development & testing
+## 本地测试
 
 ```bash
 git clone https://github.com/WUDIFIVE/dsh-plugin-vision.git
 cd dsh-plugin-vision
-npm install        # installs the @deepseek-ai/* peer dependencies for local testing
+npm install        # 安装本地测试用的 @deepseek-ai/* 依赖
 node test/smoke.mjs
 ```
 
-The smoke test runs 13 checks — module shape, tool registration, request body (base64 data URL, model, question), credential resolution order, and error paths — with a stubbed `fetch`, so no real API key is needed.
+冒烟测试共 13 项：模块导出、工具注册、请求体（base64 data URL、模型、问题）、密钥解析顺序、各类错误路径。`fetch` 已 mock，不需要真实密钥。
 
-## Troubleshooting
+## 故障排查
 
-| Error code | Meaning |
+| 错误码 | 含义 |
 | --- | --- |
-| `VISION_FS_UNAVAILABLE` | The deployment has no `fs` service. |
-| `VISION_IMAGE_NOT_FOUND` | File does not exist or is not a regular file. |
-| `VISION_IMAGE_TOO_LARGE` | Exceeds `maxImageBytes`; resize or crop first. |
-| `VISION_UNSUPPORTED_IMAGE` | Not a png/jpeg/gif/webp file. |
-| `VISION_CREDENTIAL_MISSING` | No API key found for `apiKeyEnv`. |
-| `VISION_PROVIDER_ERROR` | Endpoint error — includes the upstream message (bad key, unknown model, etc.). |
-| `VISION_EMPTY_RESULT` | The model returned no usable content. |
-| `VISION_ABORTED` | The tool call was cancelled. |
+| `VISION_FS_UNAVAILABLE` | 部署中没有 fs 服务 |
+| `VISION_IMAGE_NOT_FOUND` | 文件不存在或不是普通文件 |
+| `VISION_IMAGE_TOO_LARGE` | 超过 `maxImageBytes`，请先压缩/裁剪 |
+| `VISION_UNSUPPORTED_IMAGE` | 不是 png/jpeg/gif/webp |
+| `VISION_CREDENTIAL_MISSING` | `apiKeyEnv` 对应的密钥未配置 |
+| `VISION_PROVIDER_ERROR` | 接口错误——包含上游返回的原始信息（密钥错、模型不存在等） |
+| `VISION_EMPTY_RESULT` | 模型返回了空内容 |
+| `VISION_ABORTED` | 工具调用被取消 |
 
 ## License
 
