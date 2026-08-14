@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-vision",
-  "version": "0.2.0",
-  "description": "DSH vision plugin: image_analyze reads an image file and answers questions through an OpenAI-compatible vision endpoint; image_generate creates images with an OpenAI-compatible images/generations endpoint and saves them into the workspace.",
+  "version": "0.3.0",
+  "description": "DSH vision plugin: image_analyze reads an image file and answers questions through an OpenAI-compatible vision endpoint; image_generate creates images with an OpenAI-compatible images/generations endpoint — with an automatic prompt-engineering pass driven by the session's own model (structured prompt + official size selection) — and saves them into the workspace.",
   "type": "module",
   "main": "lib/index.js",
   "files": [

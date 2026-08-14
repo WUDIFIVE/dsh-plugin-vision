@@ -5,7 +5,7 @@
 Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) the ability to **see and create images**. Two tools:
 
 - **`image_analyze`**: reads an image file through dsh's sandboxed `fs` service (workspace and permission policy apply), sends it to an **OpenAI-compatible vision endpoint** (`chat/completions` with `image_url` content), and returns a text description or answer.
-- **`image_generate`**: sends a text prompt to an **OpenAI-compatible image endpoint** (`images/generations`), saves the generated image into the workspace, and returns the file path.
+- **`image_generate`**: sends a text prompt to an **OpenAI-compatible image endpoint** (`images/generations`), saves the generated image into the workspace, and returns the file path. Before generating, an automatic **prompt-engineering pass** runs (see below).
 
 The endpoint, models, and credential are all configuration — official OpenAI, relay/proxy services, or self-hosted OpenAI-compatible gateways all work.
 
@@ -18,6 +18,7 @@ The endpoint, models, and credential are all configuration — official OpenAI, 
 - OpenAI-compatible: configure `baseUrl`, models, and API key freely
 - `image_analyze` supports png / jpeg / gif / webp, with configurable size limits and timeouts
 - `image_generate` saves into the workspace (default `generated-<timestamp>.png`, or a path you choose) and refuses writes outside the workspace root
+- **Automatic prompt engineering before generation**: no extra model is configured or billed — the session's own model (the one dsh is already using, e.g. DeepSeek) understands the request, rewrites it into a structured image prompt (Goal / Main subject / Composition / Visual style / Lighting and color / Details / Text / Constraints), and picks an official output size. If the pass fails for any reason, it degrades gracefully to the original prompt and default size — generation is never blocked.
 
 ## Requirements
 
@@ -150,7 +151,10 @@ Then use `name: './dsh-plugin-vision/lib/index.js'` in the patch entry above ins
 | `baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible API base URL (`/chat/completions` and `/images/generations` are appended). |
 | `model` | `gpt-4o` | **Recognition** model id (vision chat model). |
 | `generateModel` | `gpt-image-1` | **Generation** model id (text-to-image model). |
-| `imageSize` | `1024x1024` | Default generation size (e.g. `1024x1024`, `1536x1024`, `1024x1536`). |
+| `imageSize` | `1024x1024` | Default generation size (fallback when the prompt engineer picks nothing valid). |
+| `promptEnhance` | `true` | Run the prompt-engineering pass before generation (rewrites the request and picks a size via the session's own model). |
+| `promptEngineerMaxTokens` | `1600` | `max_tokens` for the prompt-engineering pass. |
+| `allowedSizes` | official size list | Whitelist the prompt engineer may pick from: `1024x1024`, `1536x1024`, `1024x1536`, `2048x2048`, `2048x1152`, `3840x2160`, `2160x3840`. |
 | `detail` | `auto` | Recognition `auto` \| `low` \| `high` — image sampling detail hint. |
 | `timeoutMs` | `120000` | Hard cap for one tool call, including upload/generation. |
 | `maxImageBytes` | `15728640` (15 MiB) | Maximum accepted image size for recognition. |
@@ -182,13 +186,17 @@ Note: images uploaded directly in chat are not visible to the tool (and dsh's De
 
 The agent automatically calls it when you ask for an image. Tool arguments:
 
-- `prompt` (required): a detailed text description of the image.
+- `prompt` (required): the user's image request in natural language — no need to hand-write an English prompt yourself.
 - `output_path` (optional): where to save the image (relative to the workspace; must stay inside the workspace). Defaults to `generated-<timestamp>.png`.
-- `size` (optional): output size for this call, overriding the configured `imageSize`.
+- `size` (optional): output size for this call, overriding automatic selection; valid values are the `allowedSizes` (official size list).
 
-Example prompt for your agent:
+**Built-in prompt engineering**: before generation, the plugin asks the session's own model (the one dsh is already using, e.g. DeepSeek — no extra configuration or billing) to rewrite `prompt` into the eight-section structured image prompt and to pick an aspect ratio from `allowedSizes` — 1:1 for avatars/icons, 1536×1024-class sizes for horizontal banners, 1024×1536 or 2160×3840 for vertical posters/wallpapers, 2048-class sizes for high-resolution work. The result carries an `enhanced` flag; on any failure the pass degrades to the original prompt and the default size.
+
+Example prompts for your agent:
 
 > Generate an image: a yellow cartoon cat wearing a pink tie, standing in a sunny office, save it to `docs/logo.png`
+>
+> Draw a Chinese solar-term poster about "末伏" (last dog days of summer) with sunflowers and a setting sun, vertical layout
 
 The generated file lands in the workspace; ask the agent for the path. You can then run `image_analyze` on your own generated image — recognition and generation close the loop.
 
@@ -197,15 +205,15 @@ The generated file lands in the workspace; ask the agent for the path. You can t
 ```
 image_analyze(path, question?)                     image_generate(prompt, output_path?, size?)
    │                                                       │
-   ├─ ctx.fs.resolve/stat/readBytes                         ├─ POST {baseUrl}/images/generations
-   ├─ detect media type (png/jpeg/gif/webp magic bytes)     │    {model, prompt, n:1, size, response_format:"b64_json"}
-   ├─ data:image/...;base64                                 ├─ decode base64 → detect type → pick extension
-   └─ POST {baseUrl}/chat/completions                       └─ write into the workspace (default generated-<timestamp>.png)
-        messages: [{role:user, content:[
-          {type:text, text:question},
-          {type:image_url, image_url:{url:dataUrl, detail}}
-        ]}]
-        → choices[0].message.content
+   ├─ ctx.fs.resolve/stat/readBytes                         ├─ [prompt engineering] ctx.llm.stream()
+   ├─ detect media type (png/jpeg/gif/webp magic bytes)     │   session's own provider/model (the one dsh uses)
+   ├─ data:image/...;base64                                 │   rewrites the request into a structured prompt
+   └─ POST {baseUrl}/chat/completions                       │   and picks an official size (allowedSizes)
+        messages: [{role:user, content:[                     │   ↓ on failure: original prompt + default size
+          {type:text, text:question},                        ├─ POST {baseUrl}/images/generations
+          {type:image_url, image_url:{url:dataUrl, detail}}  │    {model, prompt(enhanced), n:1, size, response_format:"b64_json"}
+        ]}]                                                  ├─ decode base64 → detect type → pick extension
+        → choices[0].message.content                         └─ write into the workspace (default generated-<timestamp>.png)
 ```
 
 ## Development & testing
@@ -217,7 +225,7 @@ npm install        # installs the @deepseek-ai/* dependencies for local testing
 node test/smoke.mjs
 ```
 
-The smoke test runs 19 checks — module shape, both tool registrations, recognition request body (base64 data URL, model, question), generation request body and file write, out-of-workspace path rejection, credential resolution order, and error paths — with a stubbed `fetch`, so no real API key is needed.
+The smoke test runs 25 checks — module shape, both tool registrations, recognition request body (base64 data URL, model, question), the prompt-engineering pass (session-model driven, structured rewrite, automatic size selection, explicit-size override, illegal-size fallback, failure degradation, no-session-model degradation), generation request body and file write, out-of-workspace path rejection, credential resolution order, and error paths — with a stubbed `fetch` and `ctx.llm`, so no real API key is needed.
 
 ## Troubleshooting
 

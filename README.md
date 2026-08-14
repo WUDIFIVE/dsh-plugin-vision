@@ -5,7 +5,7 @@
 让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）拥有**识图**和**生图**能力的可插拔插件，两个工具：
 
 - **`image_analyze`（识图）**：通过 dsh 的沙箱 `fs` 服务读取图片文件（遵循工作区与权限策略），发送到 **OpenAI 兼容的视觉接口**（`chat/completions` + `image_url` 内容块），返回文字描述或回答
-- **`image_generate`（生图）**：把文字提示发送到 **OpenAI 兼容的生图接口**（`images/generations`），把生成的图片保存到工作区并返回文件路径
+- **`image_generate`（生图）**：把文字提示发送到 **OpenAI 兼容的生图接口**（`images/generations`），把生成的图片保存到工作区并返回文件路径。生图前会自动做一轮 **Prompt 工程化**（见下文）
 
 接口地址、模型、密钥全部可配置——官方 OpenAI、各类中转/代理、自建 OpenAI 兼容网关都可以用。
 
@@ -18,6 +18,7 @@
 - OpenAI 兼容：`baseUrl`、`model`、密钥随意配置
 - 识图支持 png / jpeg / gif / webp，带大小上限和超时保护
 - 生图自动保存到工作区（默认 `generated-<时间戳>.png`，可指定路径），只允许写入工作区内
+- **生图自动 Prompt 工程化**：不指定额外模型——由 dsh 当前会话正在用的模型（如 DeepSeek）先理解需求，把它改写成结构化 Image Prompt（Goal / Main subject / Composition / Visual style / Lighting and color / Details / Text / Constraints 八段式），并自动从官方尺寸列表选择画幅；模型或接口出错时优雅降级为原始提示词，不会阻断生图
 
 ## 环境要求
 
@@ -150,7 +151,10 @@ Copy-Item dsh-plugin-vision -Recurse $HOME\.dsh\profiles\web\dsh-plugin-vision
 | `baseUrl` | `https://api.openai.com/v1` | OpenAI 兼容 API 根地址（自动拼接 `/chat/completions`、`/images/generations`） |
 | `model` | `gpt-4o` | **识图**模型 id（视觉对话模型） |
 | `generateModel` | `gpt-image-1` | **生图**模型 id（文生图模型） |
-| `imageSize` | `1024x1024` | 生图默认尺寸（如 `1024x1024`、`1536x1024`、`1024x1536`） |
+| `imageSize` | `1024x1024` | 生图默认尺寸（Prompt 工程化选不出合法尺寸时兜底） |
+| `promptEnhance` | `true` | 生图前是否启用 Prompt 工程化（用当前会话模型改写提示词并选画幅） |
+| `promptEngineerMaxTokens` | `1600` | Prompt 工程化这一轮的最大 token 数 |
+| `allowedSizes` | 官方尺寸列表 | Prompt 工程化可选的画幅白名单：`1024x1024`、`1536x1024`、`1024x1536`、`2048x2048`、`2048x1152`、`3840x2160`、`2160x3840` |
 | `detail` | `auto` | 识图 `auto` / `low` / `high`，图片采样精细度 |
 | `timeoutMs` | `120000` | 单次调用超时（含图片上传/生成） |
 | `maxImageBytes` | `15728640` (15 MiB) | 识图图片大小上限 |
@@ -182,13 +186,17 @@ agent 需要识图时会自动调用，参数：
 
 agent 需要生图时会自动调用，参数：
 
-- `prompt`（必填）：详细的图片描述
+- `prompt`（必填）：用户的图片需求（自然语言即可，不用自己写英文提示词）
 - `output_path`（可选）：保存路径（相对工作区，必须在工作区内）；默认 `generated-<时间戳>.png`
-- `size`（可选）：本次生成尺寸，覆盖配置的 `imageSize`
+- `size`（可选）：本次生成尺寸，覆盖自动选择；合法值同 `allowedSizes`（官方尺寸列表）
+
+**内置 Prompt 工程化**：生图前，插件会用 dsh 当前会话正在用的模型（比如 DeepSeek，不需要额外配置或计费）把 `prompt` 改写成八段式结构化 Image Prompt，并自动从 `allowedSizes` 中选择画幅——头像/图标选 1:1，横版宣传图选 1536×1024 等，竖版海报选 1024×1536 或 2160×3840，高清大图选 2048 系列。返回结果带 `enhanced` 标记（本次是否应用了增强），增强失败会自动降级为原始提示词 + 默认尺寸。
 
 示例对话：
 
 > 帮我生成一张图：一只戴粉色领带的黄色卡通猫，站在阳光明媚的办公室里，用 `output_path: docs/logo.png` 保存
+>
+> 画一张末伏主题的节气海报，向日葵和落日，竖版
 
 生成结果会保存到工作区，agent 会告诉你文件路径，之后随时可以再用 `image_analyze` 分析自己刚生成的图（识图生图闭环）。
 
@@ -197,15 +205,15 @@ agent 需要生图时会自动调用，参数：
 ```
 image_analyze(path, question?)                     image_generate(prompt, output_path?, size?)
    │                                                       │
-   ├─ ctx.fs.resolve/stat/readBytes                         ├─ POST {baseUrl}/images/generations
-   ├─ 识别图片类型（png/jpeg/gif/webp 魔数）                     │    {model, prompt, n:1, size, response_format:"b64_json"}
-   ├─ data:image/...;base64                                  ├─ 解码 base64 → 识别类型 → 确定扩展名
-   └─ POST {baseUrl}/chat/completions                        └─ 写入工作区（默认 generated-<时间戳>.png）
-        messages: [{role:user, content:[
-          {type:text, text:question},
-          {type:image_url, image_url:{url:dataUrl, detail}}
-        ]}]
-        → choices[0].message.content
+   ├─ ctx.fs.resolve/stat/readBytes                         ├─ [Prompt 工程化] ctx.llm.stream()
+   ├─ 识别图片类型（png/jpeg/gif/webp 魔数）                     │   用当前会话的 provider/model（即 dsh 正在用的模型）
+   ├─ data:image/...;base64                                  │   把需求改写成八段式结构化 Prompt
+   └─ POST {baseUrl}/chat/completions                        │   并自动选择官方尺寸（allowedSizes）
+        messages: [{role:user, content:[                     │   ↓ 失败则降级为原始提示词 + 默认尺寸
+          {type:text, text:question},                        ├─ POST {baseUrl}/images/generations
+          {type:image_url, image_url:{url:dataUrl, detail}}  │    {model, prompt(增强后), n:1, size, response_format:"b64_json"}
+        ]}]                                                  ├─ 解码 base64 → 识别类型 → 确定扩展名
+        → choices[0].message.content                         └─ 写入工作区（默认 generated-<时间戳>.png）
 ```
 
 ## 本地测试
@@ -217,7 +225,7 @@ npm install        # 安装本地测试用的 @deepseek-ai/* 依赖
 node test/smoke.mjs
 ```
 
-冒烟测试共 19 项：模块导出、两个工具注册、识图请求体（base64 data URL、模型、问题）、生图请求体与落盘、路径越界拦截、密钥解析顺序、各类错误路径。`fetch` 已 mock，不需要真实密钥。
+冒烟测试共 25 项：模块导出、两个工具注册、识图请求体（base64 data URL、模型、问题）、Prompt 工程化（会话模型驱动、结构化改写、画幅自动选择、显式尺寸优先、非法尺寸回退、失败降级、无会话模型降级）、生图请求体与落盘、路径越界拦截、密钥解析顺序、各类错误路径。`fetch` 与 `ctx.llm` 已 mock，不需要真实密钥。
 
 ## 故障排查
 

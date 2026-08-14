@@ -1,7 +1,9 @@
 /**
  * Smoke test for dsh-plugin-vision: verifies the plugin module shape, tool
  * registration, the full analyze flow (fs read -> base64 -> vision request ->
- * result), and the main error paths — with a stubbed fetch and a mock fs.
+ * result), the prompt-engineering pass (LLM rewrites the request and picks an
+ * official size before generation), and the main error paths — with a stubbed
+ * fetch and a mock fs.
  *
  * Run from the plugin directory:
  *   node test/smoke.mjs
@@ -247,50 +249,133 @@ await ok("HTTP error surfaces the API message -> VISION_PROVIDER_ERROR", async (
 	globalThis.fetch = previous;
 });
 
-// ── image_generate ──────────────────────────────────────────────────────────
+// ── image_generate with the prompt-engineering pass ─────────────────────────
 
 const genDir = await mkdtemp(join(tmpdir(), "dsh-vision-gen-"));
 const genExec = {
-	agent: { session: { header: { cwd: genDir } } },
+	agent: { session: { header: { cwd: genDir, provider: "deepseek", model: "deepseek-chat" }, id: "session-1" } },
 	signal: new AbortController().signal
 };
 
-let genRequest = null;
-globalThis.fetch = async (url, init) => {
-	genRequest = { url, init };
-	return {
-		ok: true,
-		status: 200,
-		async json() {
-			return { data: [{ b64_json: PNG_1PX.toString("base64") }] };
-		}
+const ENHANCED_PROMPT = "ENHANCED: 一只红色卡通猫的详细结构化描述（Goal/Composition/Style/Details）。";
+let genCalls = []; // images/generations requests
+let llmCalls = []; // prompt-engineering stream calls
+
+/** Stub the llm service (session model) and the images/generations endpoint. */
+function installGenMocks(engineerReply, engineerFailure) {
+	genCalls = [];
+	llmCalls = [];
+	globalThis.fetch = async (url, init) => {
+		const body = JSON.parse(init.body);
+		genCalls.push({ url, init, body });
+		return {
+			ok: true,
+			status: 200,
+			async json() {
+				return { data: [{ b64_json: PNG_1PX.toString("base64") }] };
+			}
+		};
 	};
-};
+	genCtx.services.set("llm", {
+		async *stream(options) {
+			llmCalls.push(options);
+			if (engineerFailure !== void 0) {
+				yield { type: "finish", reason: { kind: "error", failure: { message: engineerFailure } } };
+				return;
+			}
+			const text = typeof engineerReply === "function"
+				? engineerReply(options)
+				: JSON.stringify(engineerReply);
+			yield { type: "block-start", index: 0, blockType: "text" };
+			yield { type: "text-delta", index: 0, text };
+			yield { type: "block-end", index: 0, block: { type: "text", text } };
+			yield { type: "finish", reason: { kind: "ok" } };
+		}
+	});
+}
+
 const genCtx = mockCtx({ fs: fsMock });
 plugin.apply(genCtx, config);
 const genTool = genCtx.__tools.find((t) => t.name === "image_generate");
 
+installGenMocks({ prompt: ENHANCED_PROMPT, size: "1024x1536", reason: "vertical poster" });
 const genResult = await genTool.execute({ prompt: "a red cat" }, genExec);
+
+await ok("prompt engineering runs first on the session's own model", () => {
+	assert.equal(llmCalls.length, 1);
+	const call = llmCalls[0];
+	assert.equal(call.provider, "deepseek"); // dsh's own provider/model
+	assert.equal(call.model, "deepseek-chat");
+	assert.equal(call.purpose, "image-prompt-engineering");
+	assert.equal(call.sessionId, "session-1");
+	assert.ok(call.system.includes("Image Prompt Engineer"));
+	assert.ok(call.system.includes("1. Goal"));
+	const userMessage = call.messages[0];
+	assert.equal(userMessage.role, "user");
+	assert.equal(userMessage.content[0].type, "text");
+	assert.equal(userMessage.content[0].text, "用户需求：a red cat");
+});
+
+await ok("engineered prompt and picked size reach the generation API", () => {
+	assert.equal(genCalls.length, 1);
+	const body = genCalls[0].body;
+	assert.equal(genCalls[0].url, "https://vision.example.com/v1/images/generations");
+	assert.equal(body.model, "gpt-image-1"); // config default
+	assert.equal(body.prompt, ENHANCED_PROMPT);
+	assert.equal(body.n, 1);
+	assert.equal(body.size, "1024x1536"); // picked by the session model
+	assert.equal(body.response_format, "b64_json");
+});
+
 await ok("image_generate saves a png into the workspace and reports its path", async () => {
 	assert.equal(genResult.mediaType, "image/png");
 	assert.equal(genResult.bytes, PNG_1PX.length);
+	assert.equal(genResult.enhanced, true);
 	assert.ok(genResult.path.startsWith(join(genDir, "generated-")), genResult.path);
 	assert.equal(genResult.path.endsWith(".png"), true);
 	const saved = await readFile(genResult.path);
 	assert.equal(saved.equals(PNG_1PX), true);
 });
 
-await ok("image_generate hits {baseUrl}/images/generations with b64_json", () => {
-	assert.equal(genRequest.url, "https://vision.example.com/v1/images/generations");
-	const body = JSON.parse(genRequest.init.body);
-	assert.equal(body.model, "gpt-image-1"); // config default
-	assert.equal(body.prompt, "a red cat");
-	assert.equal(body.n, 1);
-	assert.equal(body.size, "1024x1024");
-	assert.equal(body.response_format, "b64_json");
+await ok("an explicit size overrides the engineer's pick and is kept in the engineer request", async () => {
+	installGenMocks({ prompt: ENHANCED_PROMPT, size: "2048x2048", reason: "square" });
+	const r = await genTool.execute({ prompt: "a cat", size: "2048x1152" }, genExec);
+	assert.ok(llmCalls[0].messages[0].content[0].text.includes("用户指定尺寸：2048x1152"));
+	assert.equal(genCalls[0].body.size, "2048x1152");
+	assert.equal((await readFile(r.path)).equals(PNG_1PX), true);
+});
+
+await ok("an illegal engineered size falls back to the configured imageSize", async () => {
+	installGenMocks({ prompt: ENHANCED_PROMPT, size: "999x999", reason: "oops" });
+	const r = await genTool.execute({ prompt: "a cat" }, genExec);
+	assert.equal(genCalls[0].body.size, "1024x1024");
+	assert.ok(r.promptEngineerError.includes("not an allowed size"), r.promptEngineerError);
+	assert.equal(r.enhanced, true); // prompt was still rewritten
+});
+
+await ok("a broken engineer degrades gracefully to the original prompt", async () => {
+	installGenMocks({ prompt: ENHANCED_PROMPT, size: "2048x2048" }, "boom");
+	const r = await genTool.execute({ prompt: "a cat" }, genExec);
+	assert.equal(genCalls.length, 1); // generation still ran
+	assert.equal(genCalls[0].body.prompt, "a cat");
+	assert.equal(genCalls[0].body.size, "1024x1024");
+	assert.equal(r.enhanced, false);
+	assert.ok(r.promptEngineerError.includes("boom"), r.promptEngineerError);
+});
+
+await ok("no active session model -> enhancement skipped, generation still runs", async () => {
+	installGenMocks({ prompt: ENHANCED_PROMPT, size: "2048x2048" });
+	const plainExec = { agent: { session: { header: { cwd: genDir } } }, signal: new AbortController().signal };
+	const r = await genTool.execute({ prompt: "a cat" }, plainExec);
+	assert.equal(llmCalls.length, 0);
+	assert.equal(genCalls.length, 1);
+	assert.equal(genCalls[0].body.prompt, "a cat");
+	assert.equal(r.enhanced, false);
+	assert.ok(r.promptEngineerError.includes("no active session model"), r.promptEngineerError);
 });
 
 await ok("image_generate honors output_path inside the workspace", async () => {
+	installGenMocks({ prompt: ENHANCED_PROMPT, size: "1024x1024" });
 	const r = await genTool.execute({ prompt: "a cat", output_path: "imgs/cat.png" }, genExec);
 	assert.equal(r.path, join(genDir, "imgs", "cat.png"));
 	assert.equal((await readFile(r.path)).equals(PNG_1PX), true);
@@ -318,6 +403,17 @@ await ok("image_generate requires a credential like image_analyze", async () => 
 		t.execute({ prompt: "a cat" }, genExec),
 		(error) => error.code === "VISION_CREDENTIAL_MISSING"
 	);
+});
+
+await ok("promptEnhance=false passes the prompt through untouched", async () => {
+	const c = mockCtx({ fs: fsMock });
+	plugin.apply(c, { ...config, promptEnhance: false });
+	const t = c.__tools.find((x) => x.name === "image_generate");
+	installGenMocks({ prompt: ENHANCED_PROMPT, size: "2048x2048" });
+	const r = await t.execute({ prompt: "raw prompt" }, genExec);
+	assert.equal(llmCalls.length, 0); // engineer never called
+	assert.equal(genCalls[0].body.prompt, "raw prompt");
+	assert.equal(r.enhanced, false);
 });
 
 await rm(genDir, { recursive: true, force: true });
