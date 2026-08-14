@@ -1,0 +1,18 @@
+{
+  "name": "dsh-plugin-vision",
+  "version": "0.1.0",
+  "description": "DSH vision plugin: an image_analyze tool that reads an image file and answers questions about it through an OpenAI-compatible vision endpoint (chat completions with image_url content).",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib",
+    "README.md",
+    "cordis.patch.yml"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/dsh-llm": "^0.1.0-rc.6",
+    "@deepseek-ai/dsh-tools": "^0.1.0-rc.6",
+    "@deepseek-ai/schemastery": "^3.18.1"
+  }
+}

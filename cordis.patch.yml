@@ -1,0 +1,14 @@
+# dsh-plugin-vision — 接入片段（追加到 ~/.dsh/profiles/web/cordis.patch.yml 末尾）
+# 把 dsh-plugin-vision 目录放到 profile 目录下（与 cordis.patch.yml 同级），
+# 改完配置后重启 `dsh web`。详见 README.md。
+- insert:
+    - id: vision
+      name: './dsh-plugin-vision/lib/index.js'
+      config:
+        apiKeyEnv: OPENAI_API_KEY
+        baseUrl: https://api.openai.com/v1
+        model: gpt-4o
+        detail: auto
+        timeoutMs: 120000
+        maxImageBytes: 15728640
+        maxTokens: 1024
