@@ -1,9 +1,13 @@
 # dsh-plugin-vision — 接入片段（追加到 ~/.dsh/profiles/web/cordis.patch.yml 末尾）
-# 把 dsh-plugin-vision 目录放到 profile 目录下（与 cordis.patch.yml 同级），
-# 改完配置后重启 `dsh web`。详见 README.md。
+# 前提：插件已通过 `dsh plugin --profile web add github:WUDIFIVE/dsh-plugin-vision`
+# 安装（包在 profile 的 node_modules 里，故 name 用短名）。
+# 改完配置后重启 `dsh web`（或等热更新生效）。详见 README.md。
+#
+# ⚠️ 本文件仅作示例。写密钥时请在你的 profile 配置里写，不要把密钥提交到仓库：
+# 仓库已把 cordis.patch.yml 加入 .gitignore 并取消跟踪，本地改动不会被误推。
 - insert:
     - id: vision
-      name: './dsh-plugin-vision/lib/index.js'
+      name: dsh-plugin-vision
       config:
         apiKeyEnv: OPENAI_API_KEY
         baseUrl: https://api.openai.com/v1
